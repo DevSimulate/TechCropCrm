@@ -7,25 +7,45 @@ import { Employee, Department } from "../types";
 const repo = new EmployeeRepository();
 
 export class EmployeeService {
-  // BUG HRM-01: N+1 query. Fetches all employees then issues one SELECT per employee
-  // to load their department. For a company with 500 employees this fires 501 queries.
-  // Performance degrades linearly — a 1,000-employee company takes ~10 seconds to load.
   async getEmployeesWithDepartment(tenantId: string): Promise<(Employee & { department: Department | null })[]> {
-    const employees = await repo.findAllByTenant(tenantId);
-
-    const result = [];
-    for (const emp of employees) {
-      let department: Department | null = null;
-      if (emp.department_id) {
-        const deptResult = await db.query<Department>(
-          "SELECT * FROM departments WHERE id = $1",
-          [emp.department_id]
-        );
-        department = deptResult.rows[0] ?? null;
+    // Department columns are aliased because id, tenant_id and created_at exist on both tables.
+    const result = await db.query<
+      Employee & {
+        dept_id: string | null;
+        dept_tenant_id: string;
+        dept_name: string;
+        dept_manager_id: string | null;
+        dept_created_at: Date;
       }
-      result.push({ ...emp, department });
-    }
-    return result;
+    >(
+      `SELECT e.*,
+              d.id         AS dept_id,
+              d.tenant_id  AS dept_tenant_id,
+              d.name       AS dept_name,
+              d.manager_id AS dept_manager_id,
+              d.created_at AS dept_created_at
+       FROM employees e
+       LEFT JOIN departments d
+         ON d.id = e.department_id AND d.tenant_id = e.tenant_id
+       WHERE e.tenant_id = $1 AND e.status != 'TERMINATED'
+       ORDER BY e.last_name`,
+      [tenantId]
+    );
+
+    return result.rows.map(
+      ({ dept_id, dept_tenant_id, dept_name, dept_manager_id, dept_created_at, ...employee }) => ({
+        ...employee,
+        department: dept_id
+          ? {
+              id: dept_id,
+              tenant_id: dept_tenant_id,
+              name: dept_name,
+              manager_id: dept_manager_id,
+              created_at: dept_created_at,
+            }
+          : null,
+      })
+    );
   }
 
   async getEmployee(id: string, tenantId: string): Promise<Employee | null> {
